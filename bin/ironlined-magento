@@ -1,0 +1,128 @@
+#!/usr/bin/env php
+<?php
+declare(strict_types=1);
+use Composer\Semver\Semver;
+
+const SOURCE_LOCK='ff755fc1dfe1f3312e790f8dff2171de9b68d78632ac1c8243bdc387da98f079';
+const EDITION='magento/product-community-edition';
+const USAGE=<<<'HELP'
+ironlined-magento check [directory] [--target=2.4.9] [--php=8.5.0]
+  [--database=mariadb:12.3|mysql:8.4] [--opensearch=3.0] [--json]
+Inspect a trusted idle local copy. Supply planned destination versions.
+Exit 0 means no automated findings. Exit 1 requires review. Exit 2 means incomplete.
+No code from the store is run. Database contents and live services are never inspected.
+HELP;
+function guard(bool $ok):void { if (!$ok) throw new RuntimeException(); }
+function localPath(string $root,string $key, bool $file=true):?string {
+    $p=$root;
+    foreach(explode('/',$key) as $part) {
+        $p.=DIRECTORY_SEPARATOR.$part;
+        guard(!is_link($p));
+        if(!file_exists($p)){
+            guard(!$file && is_readable(dirname($p)));
+            return null;
+        }
+        guard(is_readable($p) && realpath($p)===$p);
+        if(is_dir($p)) guard(is_executable($p)||PHP_OS_FAMILY==='Windows');
+    }
+    guard($file?is_file($p):is_dir($p));
+    return $p;
+}
+function inventory(string $root,string $key):array {
+    $p=localPath($root,$key);
+    guard(filesize($p)<=33554432);
+    $json=json_decode(file_get_contents($p),true,128,JSON_THROW_ON_ERROR);
+    guard(is_array($json));
+    return $json;
+}
+function packages(array $items):array {
+    guard(array_is_list($items) && count($items)>0);
+    $map=[];
+    foreach ($items as $row) {
+        $name=$row['name']??'';
+        guard(is_string($name)&&preg_match('~\A[a-z0-9_.-]+/[a-z0-9_.-]+\z~i',$name)===1
+            &&!isset($map[$name])&&is_string($row['version']??null)&&$row['version']!=='');
+        $map[$name]=$row;
+    }
+    return $map;
+}
+function matchesTarget(array $pkg,string $dep,string $target):bool {
+    foreach(['require','conflict'] as $field){
+        if(isset($pkg[$field]))guard(is_array($pkg[$field]));
+        if(isset($pkg[$field][$dep])){
+            $constraint=$pkg[$field][$dep];
+            guard(is_string($constraint)&&strlen($constraint)<=1024);
+            if(Semver::satisfies($target,$constraint)!==($field==='require'))return false;
+        }
+    }
+    return true;
+}
+function analyze(string $root,array $args):array {
+    $manifest=inventory($root,'composer.json');
+    $locked=packages(inventory($root,'composer.lock')['packages']??[]);
+    $installed=packages(inventory($root,'vendor/composer/installed.json')['packages']??[]);
+    $issues=[];$manual=['Check local media, database prefixes, Braintree orders and saved tokens, Page Builder image dimensions and configuration overrides.','Rehearse indexing, checkout, refunds and recovery on an isolated copy.'];
+    $stock=hash_equals(SOURCE_LOCK,hash_file('sha256',localPath($root,'composer.lock')));
+    $source=$installed[EDITION]['version']??null;
+    if($source!=='2.4.8-p3'||isset($installed['magento/product-enterprise-edition']))$issues[]='Source does not match the tested Magento Open Source 2.4.8-p3 edition.';
+    if(!$stock)$issues[]='Lock file differs from the stock Bitnami import. Do not replace it to force a match.';
+    foreach($locked as $name=>$pkg){
+        if(($installed[$name]['version']??null)!==$pkg['version']){
+            $issues[]='Installed packages differ from the production lock. Review the source inventory.';
+            break;
+        }
+    }
+    if(array_diff_key($installed,$locked))$issues[]='Extra installed packages require review, including development dependencies.';
+    foreach(['app/code','app/design/frontend','app/design/adminhtml'] as $dir){
+        $p=localPath($root,$dir,false);
+        if($p && array_diff(scandir($p),['.','..','.gitkeep','.htaccess']))$issues[]="Review custom entries under $dir.";
+    }
+    if(!localPath($root,'pub/media',false))$issues[]='Local media directory missing.';
+    $php=$args['php']??'8.5.0';
+    guard(preg_match('/^\d+\.\d+\.\d+$/D',$php)===1);
+    if(!str_starts_with($php,'8.5.'))$issues[]='Plan a PHP 8.5 runtime for this target.';
+    foreach(['database'=>'/^(mariadb:12\.3|mysql:8\.4)(\.\d+)?$/D','opensearch'=>'/^3\.\d+(\.\d+)?$/D'] as $key=>$rule){
+        if(!isset($args[$key]))$manual[]="Verify the destination $key version against the Adobe requirements.";
+        elseif(!preg_match($rule,$args[$key]))$issues[]="Destination $key is outside the checked 2.4.9 matrix.";
+    }
+    $conflicts=[];$modules=0;
+    foreach(['project'=>$manifest]+$locked as $name=>$pkg){
+        if(in_array($pkg['type']??'', ['magento2-module','magento2-theme'],true))$modules++;
+        if(!matchesTarget($pkg,'php',$php))$conflicts[]=$name.' (PHP)';
+        if($name!=='project'&&!matchesTarget($pkg,EDITION,'2.4.9'))$conflicts[]=$name.' (Magento)';
+    }
+    if($conflicts)$issues[]='Current constraints need review. Destination dependencies can change during an upgrade.';
+    if(!matchesTarget($manifest,EDITION,'2.4.9'))$manual[]='Current root version pin excludes 2.4.9. Plan a dependency update for an in-place upgrade.';
+    return ['target'=>'2.4.9','target_php'=>$php,'stock_lock'=>$stock,'installed_modules_and_themes'=>$modules,
+        'review'=>$issues,'constraints'=>$conflicts,'manual'=>$manual,'status'=>$issues?'review':'manual_checks_remain'];
+}
+if(count($argv)===1||in_array($argv[1],['help','-h','--help'],true)||in_array('--help',$argv,true)){
+    echo USAGE.PHP_EOL;exit(0);
+}
+set_error_handler(static function(){throw new RuntimeException();});
+try{
+    guard($argv[1]==='check');
+    $dir=null;$args=[];
+    foreach(array_slice($argv,2) as $arg){
+        if($arg==='--json')$args['json']=true;
+        elseif(preg_match('/^--(php|target|database|opensearch)=(.{1,48})$/D',$arg,$m)){
+            guard(!isset($args[$m[1]]));$args[$m[1]]=$m[2];
+        }else{guard($dir===null && $arg!=='' && !str_starts_with($arg,'-'));$dir=$arg;}
+    }
+    guard(($args['target']??'2.4.9')==='2.4.9');
+    $dir=$dir??'.';guard(!is_link($dir)&&is_dir($dir));
+    $root=realpath($dir);guard(is_string($root));
+    require $_composer_autoload_path??dirname(__DIR__).'/vendor/autoload.php';
+    $report=analyze($root,$args);
+    if(isset($args['json']))echo json_encode($report,JSON_THROW_ON_ERROR|JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES).PHP_EOL;
+    else{
+        echo 'Magento Open Source 2.4.9 | PHP '.$report['target_php'].' | '.$report['installed_modules_and_themes'].' modules and themes'.PHP_EOL;
+        foreach(['review','constraints','manual'] as $group)
+            foreach($report[$group] as $line)echo strtoupper($group).'  '.$line.PHP_EOL;
+        echo 'Migration checklist  https://ironlined.dev/magento-checker.html'.PHP_EOL;
+    }
+    exit($report['review']?1:0);
+}catch(Throwable $e){
+    fwrite(STDERR,"Incomplete check. Verify arguments, tool dependencies, local paths and readable Composer inventories. Use --help for usage.\n");
+    exit(2);
+}

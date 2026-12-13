@@ -1,0 +1,12 @@
+{
+  "name":"ironlined/magento-readiness",
+  "description":"Offline Magento Open Source 2.4.9 migration preflight for dependency constraints, installed modules, themes and Bitnami Lightsail imports",
+  "type":"library",
+  "license":"MIT",
+  "keywords":["magento","lightsail","migration","aws","compatibility"],
+  "homepage":"https://ironlined.dev/magento-checker.html",
+  "require":{"php":"^8.2","composer/semver":"^3.4.4"},
+  "bin":["bin/ironlined-magento"],
+  "config":{"allow-plugins":false},
+  "scripts":{"test":"@php tests/check.php"}
+}
