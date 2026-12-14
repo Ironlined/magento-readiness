@@ -2,6 +2,19 @@
 
 Check an idle local copy before planning a move to Magento Open Source 2.4.9. The command reads Composer inventories and looks for local customizations. It makes no requests, runs no store code, changes no files and does not access the database. Use an isolated tools directory outside the store. Requires PHP 8.2 or newer in the PHP 8 series and Composer 2.
 
+## Install with Composer
+
+Create a separate directory outside the store for the [Packagist package](https://packagist.org/packages/ironlined/magento-readiness). Installation downloads dependencies. The inspection runs offline.
+
+```sh
+mkdir magento-tools
+cd magento-tools
+composer require --no-plugins --no-scripts ironlined/magento-readiness:1.0.0
+php vendor/bin/ironlined-magento check /path/to/store --target=2.4.9 --json
+```
+
+Keep the JSON private. For a repeatable inventory check, see the [GitHub Actions example](https://github.com/Ironlined/magento-readiness-action). Use the [printable client checklist](https://ironlined.dev/magento-checker.html) for the remaining manual checks.
+
 ## Run from a tagged GitHub release
 
 ```sh
